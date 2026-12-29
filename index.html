@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Last Done</title>
+<meta name="apple-mobile-web-app-title" content="Last Done">
+<meta name="theme-color" content="#1479f6">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.json">
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#eef1f6;--card:#fff;--ink:#141a2a;--mute:#6b7285;--blue:#1479f6}
@@ -16,8 +20,14 @@ h1{flex:1;text-align:center;margin:0;font-size:1.5rem;font-weight:800}
 button,input{font:inherit;color:inherit;border:0;border-radius:14px;padding:11px 14px;background:var(--card)}
 button{cursor:pointer;font-weight:700;box-shadow:0 2px 8px #1a274414}
 .primary{background:var(--blue);color:#fff}
+select{font:inherit;width:100%;padding:11px;border-radius:14px;border:1px solid #d8dce6;background:#fff;color:inherit;margin-bottom:10px}
 input{width:100%;border:1px solid #d8dce6;margin-bottom:10px}
-.card{display:grid;grid-template-columns:54px 1fr auto;gap:12px;align-items:center;background:var(--card);border-radius:20px;padding:13px;margin-bottom:10px;box-shadow:0 3px 12px #1a274412;cursor:pointer;width:100%;text-align:left}
+.card{display:flex;gap:8px;align-items:center;background:var(--card);border-radius:20px;padding:12px;margin-bottom:10px;box-shadow:0 3px 12px #1a274412}
+.open{flex:1;min-width:0;display:grid;grid-template-columns:54px 1fr auto;gap:10px;align-items:center;text-align:left;padding:0;box-shadow:none;background:none}
+.tick{width:44px;height:44px;border-radius:50%;padding:0;flex:none;background:var(--blue);color:#fff;font-size:1.3rem}
+#toast{position:fixed;left:14px;right:14px;bottom:calc(80px + env(safe-area-inset-bottom));max-width:28rem;margin:auto;display:flex;justify-content:space-between;align-items:center;gap:8px;background:#141a2a;color:#fff;border-radius:16px;padding:8px 8px 8px 16px}
+#toast button{color:var(--blue)}
+#starters{justify-content:center}
 .icon{width:54px;height:54px;border-radius:15px;display:grid;place-items:center;font-size:1.7rem;object-fit:cover}
 .card b{display:block;overflow-wrap:anywhere}
 small{display:block;color:var(--mute);font-size:.8rem}
@@ -30,6 +40,8 @@ dialog{border:0;border-radius:22px;width:min(24rem,92vw);padding:18px;color:var(
 dialog img{max-width:100%;border-radius:14px}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 #msg,#amsg{color:var(--mute);text-align:center;min-height:1.3em}
+#icons button{font-size:1.4rem;padding:8px;width:46px}
+#icons .on{background:#e3efff;outline:2px solid var(--blue)}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -43,19 +55,27 @@ dialog img{max-width:100%;border-radius:14px}
   <p id="amsg" role="status"></p>
 </form>
 <main id="app" hidden>
-  <header><button id="out">Lock</button><h1>Last Done</h1><button id="sort" aria-label="Change sort order">⇅</button><button id="add" class="primary" aria-label="Add task">＋</button></header>
+  <header><button id="out">Lock</button><h1>Last Done</h1><button id="add" class="primary" aria-label="Add task">＋</button></header>
+  <input id="search" type="search" placeholder="Search tasks" aria-label="Search tasks">
+  <div class="row"><select id="filter" aria-label="Category"></select><select id="order" aria-label="Sort by"><option value="old">Longest ago</option><option value="new">Most recent</option></select></div>
   <p id="msg" role="status"></p>
+  <div id="starters" class="row"></div>
   <div id="list"></div>
+  <div id="toast" role="status" hidden><span id="said"></span><button id="undo">Undo</button></div>
   <nav><button id="all" class="on">Tasks</button><button id="favs">★ Favorites</button></nav>
 </main>
 <dialog id="dlg">
   <form id="form">
     <input id="name" placeholder="Task name" maxlength="80" required>
+    <details id="more"><summary>More</summary>
     <input id="note" placeholder="Note, such as Kitchen" maxlength="120">
-    <input id="icon" placeholder="Emoji icon" maxlength="8">
+    <input id="icon" type="hidden"><small>Icon</small><div id="icons" class="row"></div>
+    <select id="cat" aria-label="Category"></select>
+    <label><small>How often, in days (optional)</small><input id="every" type="number" min="1" max="3650" inputmode="numeric"></label>
     <label><small>Last done</small><input id="when" type="datetime-local"></label>
     <label><small>Photo</small><input id="file" type="file" accept="image/*"></label>
     <img id="preview" alt="Task photo" hidden>
+    </details>
     <div id="extra">
       <div class="row"><button type="button" id="done" class="primary">✓ Done now</button><button type="button" id="fav"></button><button type="button" id="del">Delete</button></div>
       <details><summary>History</summary><div id="hist"></div></details>
@@ -72,35 +92,63 @@ const CODE_DOMAIN = 'codes.sincenow.app'; // internal only, no email is sent
 const $ = id => document.getElementById(id);
 if (URL_.startsWith('YOUR')) { document.body.textContent = 'Add your Supabase URL and key in index.html.'; throw 0; }
 const sb = supabase.createClient(URL_, KEY);
-let tasks = [], current = null, onlyFav = false, oldest = true, firstWhen = '', who, urls = {};
+let tasks = [], current = null, onlyFav = false, firstWhen = '', who, urls = {};
 const last = t => t.history.length ? Math.max(...t.history.map(Date.parse)) : 0;
 const pad = n => String(n).padStart(2, '0');
 const local = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text ?? '' });
-function elapsed(ms) {
-  const now = new Date(), from = new Date(Math.min(ms, Date.now()));
-  let mo = (now.getFullYear()-from.getFullYear())*12 + now.getMonth()-from.getMonth();
-  const step = n => { const d = new Date(from); d.setDate(1); d.setMonth(d.getMonth()+n);
-    d.setDate(Math.min(from.getDate(), new Date(d.getFullYear(), d.getMonth()+1, 0).getDate())); return d; };
-  if (step(mo) > now) mo--;
-  const h = Math.floor((now - step(mo)) / 36e5);
-  return (mo ? mo+'mo ' : '') + Math.floor(h/24) + 'd ' + h%24 + 'h';
+function ago(ms) {
+  const day = x => new Date(x).setHours(0,0,0,0), d = Math.max(0, Math.round((day(Date.now()) - day(ms)) / 864e5));
+  if (d < 2) return d ? 'Yesterday' : 'Today';
+  const [n, unit] = d < 30 ? [d, 'day'] : d < 365 ? [Math.min(11, Math.floor(d/30.44) || 1), 'month'] : [Math.floor(d/365), 'year'];
+  return `${n} ${unit}${n > 1 ? 's' : ''} ago`;
 }
+const CATS = ['Home', 'Car', 'Health', 'Pets', 'Other'];
+const option = (v, text) => Object.assign(el('option', '', text || v), { value: v });
+$('cat').replaceChildren(...CATS.map(c => option(c)));
+$('filter').replaceChildren(option('', 'All categories'), ...CATS.map(c => option(c)));
+try { $('order').value = localStorage.getItem('order') || 'old'; } catch {}
+const starters = [['Take out trash','🗑️','Home',7],['Change bed sheets','🛏️','Home',14],['Water plants','🪴','Home',7],['Oil change','🚗','Car',180],['Dentist','🦷','Health',180],['Flea treatment','🐾','Pets',30]];
 function render() {
-  const colors = [['#ff5a52','#ffe6e4'],['#43b649','#e3f5e4'],['#1c8ff5','#e0f0ff'],['#7446c9','#eee6fb']];
-  const shown = tasks.filter(t => !onlyFav || t.fav).sort((a,b) => oldest ? last(a)-last(b) : last(b)-last(a));
+  const colors = ['#ff5a52','#43b649','#1c8ff5','#7446c9'], q = $('search').value.trim().toLowerCase(), cat = $('filter').value;
+  const shown = tasks.filter(t => (!onlyFav || t.fav) && (!cat || t.category === cat) && (t.name + ' ' + t.note).toLowerCase().includes(q))
+    .sort((a,b) => $('order').value === 'old' ? last(a)-last(b) : last(b)-last(a));
   $('list').replaceChildren(...shown.map(t => {
-    const [solid, soft] = colors[parseInt(t.id[0], 16) % 4], card = el('button', 'card');
+    const card = el('div', 'card'), open = el('button', 'open'), tick = el('button', 'tick', '✓');
     const icon = urls[t.photo] ? Object.assign(el('img', 'icon'), { src: urls[t.photo], alt: '' }) : el('span', 'icon', t.icon);
-    icon.style.background = solid;
+    icon.style.background = colors[parseInt(t.id[0], 16) % 4];
     const mid = el('span'); mid.append(el('b', '', t.name), el('small', '', t.note));
-    const right = el('span', 'since'), pill = el('span', 'pill', last(t) ? elapsed(last(t)) : 'Not yet');
-    pill.style.cssText = `color:${solid};background:${soft}`;
-    right.append(pill, el('small', '', last(t) ? 'since ' + new Date(last(t)).toLocaleDateString(undefined, { month:'short', day:'numeric' }) : ''));
-    card.append(icon, mid, right); card.onclick = () => openTask(t); return card;
+    const share = t.every_days && last(t) ? (Date.now() - last(t)) / 864e5 / t.every_days : 0;
+    const [fg, bg, word] = share >= 1 ? ['#b3261e','#ffe6e4','Overdue'] : share >= .8 ? ['#9a5200','#ffedd2','Due soon'] : ['#1d6b31','#e3f5e4',''];
+    const right = el('span', 'since'), pill = el('span', 'pill', last(t) ? ago(last(t)) : 'Not yet');
+    pill.style.cssText = `color:${fg};background:${bg}`;
+    right.append(pill, el('small', '', word));
+    open.append(icon, mid, right); open.onclick = () => openTask(t);
+    tick.ariaLabel = 'Mark ' + t.name + ' done'; tick.onclick = () => { tick.disabled = true; markDone(t); };
+    card.append(open, tick); return card;
   }));
-  $('msg').textContent = shown.length ? '' : onlyFav ? 'No favorites yet.' : 'Tap ＋ to add your first task.';
+  $('msg').textContent = shown.length ? '' : tasks.length ? 'No tasks match.' : 'Tap ＋ or pick one to start.';
+  $('starters').replaceChildren(...(tasks.length ? [] : starters.map(([name, icon, category, every_days]) => Object.assign(el('button', '', icon + ' ' + name), { onclick: async e => {
+    e.target.disabled = true;
+    const { error } = await sb.from('tasks').insert({ name, icon, category, every_days });
+    if (error) $('msg').textContent = 'Didn’t save: ' + error.message; else load();
+  } }))));
 }
+let undo = null, hideTimer;
+function toast(text, action) {
+  clearTimeout(hideTimer); $('said').textContent = text; undo = action; $('undo').hidden = !action; $('toast').hidden = false;
+  hideTimer = setTimeout(() => $('toast').hidden = true, 6000);
+}
+const setHistory = (id, history) => sb.from('tasks').update({ history }).eq('id', id);
+async function markDone(t) {
+  const { error } = await setHistory(t.id, [...t.history, new Date().toISOString()]);
+  if (error) toast('Didn’t save. Try again.'); else toast(t.name + ' done', async () => {
+    const { error } = await setHistory(t.id, t.history);
+    if (error) toast('Couldn’t undo. Try again.'); else { $('toast').hidden = true; load(); }
+  });
+  $('dlg').close(); load();
+}
+$('undo').onclick = () => undo?.();
 async function load() {
   const { data, error } = await sb.from('tasks').select('*');
   if (error) return $('msg').textContent = 'Couldn’t load your tasks: ' + error.message;
@@ -109,9 +157,15 @@ async function load() {
   if (paths.length) (await sb.storage.from('photos').createSignedUrls(paths, 86400)).data?.forEach(x => urls[x.path] = x.signedUrl);
   render();
 }
+function pick(icon) {
+  $('icon').value = icon;
+  const set = ['✅','🗑️','🧹','🧺','🛏️','🪴','🐾','🚗','🛞','🔧','💧','🔋','🦷','💊','✂️','🏃','🏋️','🍳'];
+  if (!set.includes(icon)) set.push(icon);
+  $('icons').replaceChildren(...set.map(x => Object.assign(el('button', x === icon ? 'on' : '', x), { type: 'button', ariaPressed: String(x === icon), onclick: () => pick(x) })));
+}
 function openTask(t) {
   current = t; $('form').reset(); $('dmsg').textContent = '';
-  $('name').value = t?.name || ''; $('note').value = t?.note || ''; $('icon').value = t?.icon || '';
+  $('name').value = t?.name || ''; $('note').value = t?.note || ''; pick(t?.icon || '✅'); $('cat').value = t?.category || 'Other'; $('every').value = t?.every_days || ''; $('more').open = !!t;
   firstWhen = t && last(t) ? local(last(t)) : ''; $('when').value = firstWhen;
   $('preview').hidden = !urls[t?.photo]; if (urls[t?.photo]) $('preview').src = urls[t.photo];
   $('extra').hidden = !t; $('del').textContent = 'Delete';
@@ -133,7 +187,7 @@ async function shrink(file) {
 }
 $('form').onsubmit = async e => {
   e.preventDefault();
-  const row = { name: $('name').value.trim(), note: $('note').value.trim(), icon: $('icon').value.trim() || '✅' };
+  const row = { name: $('name').value.trim(), note: $('note').value.trim(), icon: $('icon').value || '✅', category: $('cat').value, every_days: Number($('every').value) || null };
   if (!row.name) return;
   const save = e.submitter; save.disabled = true;
   try {
@@ -154,7 +208,7 @@ $('form').onsubmit = async e => {
   } catch { $('dmsg').textContent = 'Couldn’t save the photo. Try a JPEG or PNG.'; }
   save.disabled = false;
 };
-$('done').onclick = () => update({ history: [...current.history, new Date().toISOString()] });
+$('done').onclick = () => markDone(current);
 $('fav').onclick = () => update({ fav: !current.fav });
 $('del').onclick = async () => {
   if ($('del').textContent === 'Delete') return $('del').textContent = 'Tap again to delete';
@@ -163,7 +217,8 @@ $('del').onclick = async () => {
 };
 $('add').onclick = () => openTask(null);
 $('cancel').onclick = () => $('dlg').close();
-$('sort').onclick = () => { oldest = !oldest; render(); };
+$('search').oninput = $('filter').onchange = render;
+$('order').onchange = () => { try { localStorage.setItem('order', $('order').value); } catch {} render(); };
 for (const id of ['all','favs']) $(id).onclick = () => { onlyFav = id === 'favs'; $('all').className = onlyFav ? '' : 'on'; $('favs').className = onlyFav ? 'on' : ''; render(); };
 $('auth').onsubmit = async e => {
   e.preventDefault(); $('amsg').textContent = 'One moment…';
@@ -184,7 +239,7 @@ sb.auth.onAuthStateChange((_, session) => {
   const id = session?.user.id || null;
   $('auth').hidden = !!id; $('app').hidden = !id;
   if (id === who) return;
-  who = id; tasks = []; urls = {}; $('list').replaceChildren(); if ($('dlg').open) $('dlg').close();
+  who = id; tasks = []; urls = {}; undo = null; $('toast').hidden = true; $('search').value = ''; $('starters').replaceChildren(); $('list').replaceChildren(); if ($('dlg').open) $('dlg').close();
   if (id) setTimeout(load, 0);
 });
 setInterval(() => who && render(), 60000);
