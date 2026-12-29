@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Last Done</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f6;--card:#fff;--ink:#141a2a;--mute:#6b7285;--blue:#1479f6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.35 Nunito,system-ui,sans-serif}
+main,#auth{max-width:30rem;margin:auto;padding:calc(14px + env(safe-area-inset-top)) 14px 110px}
+header{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+h1{flex:1;text-align:center;margin:0;font-size:1.5rem;font-weight:800}
+button,input{font:inherit;color:inherit;border:0;border-radius:14px;padding:11px 14px;background:var(--card)}
+button{cursor:pointer;font-weight:700;box-shadow:0 2px 8px #1a274414}
+.primary{background:var(--blue);color:#fff}
+input{width:100%;border:1px solid #d8dce6;margin-bottom:10px}
+.card{display:grid;grid-template-columns:54px 1fr auto;gap:12px;align-items:center;background:var(--card);border-radius:20px;padding:13px;margin-bottom:10px;box-shadow:0 3px 12px #1a274412;cursor:pointer;width:100%;text-align:left}
+.icon{width:54px;height:54px;border-radius:15px;display:grid;place-items:center;font-size:1.7rem;object-fit:cover}
+.card b{display:block;overflow-wrap:anywhere}
+small{display:block;color:var(--mute);font-size:.8rem}
+.since{text-align:right}
+.pill{display:inline-block;border-radius:20px;padding:3px 10px;font-weight:800;font-size:.85rem}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:center;gap:10px;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:#ffffffe8}
+nav button{box-shadow:none;min-width:7rem}
+nav .on{color:var(--blue);background:#e3efff}
+dialog{border:0;border-radius:22px;width:min(24rem,92vw);padding:18px;color:var(--ink)}
+dialog img{max-width:100%;border-radius:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+#msg,#amsg{color:var(--mute);text-align:center;min-height:1.3em}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<form id="auth" hidden>
+  <h1>Last Done</h1>
+  <p style="text-align:center">See when you last did it.</p>
+  <input id="code" type="password" placeholder="Access code (10+ characters)" minlength="10" maxlength="64" autocomplete="current-password" required>
+  <div class="row"><button class="primary" value="in">Open my list</button><button value="up">Create this code</button></div>
+  <p style="text-align:center"><small>Pick something only you would know, such as four random words. A lost code can’t be recovered.</small></p>
+  <p id="amsg" role="status"></p>
+</form>
+<main id="app" hidden>
+  <header><button id="out">Lock</button><h1>Last Done</h1><button id="sort" aria-label="Change sort order">⇅</button><button id="add" class="primary" aria-label="Add task">＋</button></header>
+  <p id="msg" role="status"></p>
+  <div id="list"></div>
+  <nav><button id="all" class="on">Tasks</button><button id="favs">★ Favorites</button></nav>
+</main>
+<dialog id="dlg">
+  <form id="form">
+    <input id="name" placeholder="Task name" maxlength="80" required>
+    <input id="note" placeholder="Note, such as Kitchen" maxlength="120">
+    <input id="icon" placeholder="Emoji icon" maxlength="8">
+    <label><small>Last done</small><input id="when" type="datetime-local"></label>
+    <label><small>Photo</small><input id="file" type="file" accept="image/*"></label>
+    <img id="preview" alt="Task photo" hidden>
+    <div id="extra">
+      <div class="row"><button type="button" id="done" class="primary">✓ Done now</button><button type="button" id="fav"></button><button type="button" id="del">Delete</button></div>
+      <details><summary>History</summary><div id="hist"></div></details>
+    </div>
+    <div class="row"><button type="button" id="cancel">Cancel</button><button class="primary">Save</button></div>
+    <p id="dmsg" role="alert"></p>
+  </form>
+</dialog>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your two values from the Supabase dashboard
+const URL_ = 'https://lwuoyklvlkvpkmabatek.supabase.co', KEY = 'sb_publishable_3WVQk6KncNA3jfpgoXp7WA_U9Z9sJ5r';
+const CODE_DOMAIN = 'codes.sincenow.app'; // internal only, no email is sent
+const $ = id => document.getElementById(id);
+if (URL_.startsWith('YOUR')) { document.body.textContent = 'Add your Supabase URL and key in index.html.'; throw 0; }
+const sb = supabase.createClient(URL_, KEY);
+let tasks = [], current = null, onlyFav = false, oldest = true, firstWhen = '', who, urls = {};
+const last = t => t.history.length ? Math.max(...t.history.map(Date.parse)) : 0;
+const pad = n => String(n).padStart(2, '0');
+const local = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text ?? '' });
+function elapsed(ms) {
+  const now = new Date(), from = new Date(Math.min(ms, Date.now()));
+  let mo = (now.getFullYear()-from.getFullYear())*12 + now.getMonth()-from.getMonth();
+  const step = n => { const d = new Date(from); d.setDate(1); d.setMonth(d.getMonth()+n);
+    d.setDate(Math.min(from.getDate(), new Date(d.getFullYear(), d.getMonth()+1, 0).getDate())); return d; };
+  if (step(mo) > now) mo--;
+  const h = Math.floor((now - step(mo)) / 36e5);
+  return (mo ? mo+'mo ' : '') + Math.floor(h/24) + 'd ' + h%24 + 'h';
+}
+function render() {
+  const colors = [['#ff5a52','#ffe6e4'],['#43b649','#e3f5e4'],['#1c8ff5','#e0f0ff'],['#7446c9','#eee6fb']];
+  const shown = tasks.filter(t => !onlyFav || t.fav).sort((a,b) => oldest ? last(a)-last(b) : last(b)-last(a));
+  $('list').replaceChildren(...shown.map(t => {
+    const [solid, soft] = colors[parseInt(t.id[0], 16) % 4], card = el('button', 'card');
+    const icon = urls[t.photo] ? Object.assign(el('img', 'icon'), { src: urls[t.photo], alt: '' }) : el('span', 'icon', t.icon);
+    icon.style.background = solid;
+    const mid = el('span'); mid.append(el('b', '', t.name), el('small', '', t.note));
+    const right = el('span', 'since'), pill = el('span', 'pill', last(t) ? elapsed(last(t)) : 'Not yet');
+    pill.style.cssText = `color:${solid};background:${soft}`;
+    right.append(pill, el('small', '', last(t) ? 'since ' + new Date(last(t)).toLocaleDateString(undefined, { month:'short', day:'numeric' }) : ''));
+    card.append(icon, mid, right); card.onclick = () => openTask(t); return card;
+  }));
+  $('msg').textContent = shown.length ? '' : onlyFav ? 'No favorites yet.' : 'Tap ＋ to add your first task.';
+}
+async function load() {
+  const { data, error } = await sb.from('tasks').select('*');
+  if (error) return $('msg').textContent = 'Couldn’t load your tasks: ' + error.message;
+  tasks = data; urls = {};
+  const paths = data.map(t => t.photo).filter(Boolean);
+  if (paths.length) (await sb.storage.from('photos').createSignedUrls(paths, 86400)).data?.forEach(x => urls[x.path] = x.signedUrl);
+  render();
+}
+function openTask(t) {
+  current = t; $('form').reset(); $('dmsg').textContent = '';
+  $('name').value = t?.name || ''; $('note').value = t?.note || ''; $('icon').value = t?.icon || '';
+  firstWhen = t && last(t) ? local(last(t)) : ''; $('when').value = firstWhen;
+  $('preview').hidden = !urls[t?.photo]; if (urls[t?.photo]) $('preview').src = urls[t.photo];
+  $('extra').hidden = !t; $('del').textContent = 'Delete';
+  if (t) { $('fav').textContent = t.fav ? '★ Unfavorite' : '☆ Favorite';
+    $('hist').replaceChildren(...t.history.map(Date.parse).sort((a,b) => b-a).map(x => el('small', '', new Date(x).toLocaleString()))); }
+  $('dlg').showModal();
+}
+async function finish(query) {
+  const { error } = await query;
+  if (error) { $('dmsg').textContent = 'Didn’t save: ' + error.message; return false; }
+  $('dlg').close(); load(); return true;
+}
+const update = change => finish(sb.from('tasks').update(change).eq('id', current.id));
+async function shrink(file) {
+  const img = await createImageBitmap(file), k = Math.min(1, 1200/Math.max(img.width, img.height));
+  const c = Object.assign(el('canvas'), { width: img.width*k, height: img.height*k });
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', .8));
+}
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const row = { name: $('name').value.trim(), note: $('note').value.trim(), icon: $('icon').value.trim() || '✅' };
+  if (!row.name) return;
+  const save = e.submitter; save.disabled = true;
+  try {
+    if ($('when').value !== firstWhen) {
+      const rest = (current?.history || []).filter(x => Date.parse(x) !== last(current));
+      row.history = $('when').value ? [...rest, new Date($('when').value).toISOString()] : rest;
+    }
+    const file = $('file').files[0];
+    if (file) {
+      const { data: { user } } = await sb.auth.getUser();
+      const path = `${user.id}/${crypto.randomUUID()}.jpg`;
+      const { error } = await sb.storage.from('photos').upload(path, await shrink(file), { contentType: 'image/jpeg' });
+      if (error) throw error;
+      row.photo = path;
+    }
+    const ok = await finish(current ? sb.from('tasks').update(row).eq('id', current.id) : sb.from('tasks').insert(row));
+    if (ok && row.photo && current?.photo) await sb.storage.from('photos').remove([current.photo]);
+  } catch { $('dmsg').textContent = 'Couldn’t save the photo. Try a JPEG or PNG.'; }
+  save.disabled = false;
+};
+$('done').onclick = () => update({ history: [...current.history, new Date().toISOString()] });
+$('fav').onclick = () => update({ fav: !current.fav });
+$('del').onclick = async () => {
+  if ($('del').textContent === 'Delete') return $('del').textContent = 'Tap again to delete';
+  if (current.photo) await sb.storage.from('photos').remove([current.photo]);
+  finish(sb.from('tasks').delete().eq('id', current.id));
+};
+$('add').onclick = () => openTask(null);
+$('cancel').onclick = () => $('dlg').close();
+$('sort').onclick = () => { oldest = !oldest; render(); };
+for (const id of ['all','favs']) $(id).onclick = () => { onlyFav = id === 'favs'; $('all').className = onlyFav ? '' : 'on'; $('favs').className = onlyFav ? 'on' : ''; render(); };
+$('auth').onsubmit = async e => {
+  e.preventDefault(); $('amsg').textContent = 'One moment…';
+  const code = $('code').value.trim(), up = e.submitter?.value === 'up';
+  if (code.length < 10) return $('amsg').textContent = 'Use at least 10 characters.';
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
+  const id = [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+  const creds = { email: id + '@' + CODE_DOMAIN, password: code };
+  const { data, error } = up ? await sb.auth.signUp(creds) : await sb.auth.signInWithPassword(creds);
+  if (!error && data.session) { $('code').value = ''; $('amsg').textContent = ''; return; }
+  $('amsg').textContent = !error ? 'Setup needed: turn off Confirm email in Supabase.'
+    : /already/i.test(error.message) ? 'Choose a different code.'
+    : /invalid login/i.test(error.message) ? 'No list for that code. Check it, or create it.'
+    : error.message;
+};
+$('out').onclick = () => sb.auth.signOut();
+sb.auth.onAuthStateChange((_, session) => {
+  const id = session?.user.id || null;
+  $('auth').hidden = !!id; $('app').hidden = !id;
+  if (id === who) return;
+  who = id; tasks = []; urls = {}; $('list').replaceChildren(); if ($('dlg').open) $('dlg').close();
+  if (id) setTimeout(load, 0);
+});
+setInterval(() => who && render(), 60000);
+</script>
+</body>
+</html>
